@@ -1,0 +1,152 @@
+---
+title: "Palmer Penguins: Descriptive and Inferential Statistics"
+format:
+  dashboard:
+    scrolling: true
+---
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(palmerpenguins)
+library(knitr)
+
+sp_cols <- c("Adelie" = "#FF8C00", "Chinstrap" = "#A034F0", "Gentoo" = "#159090")
+
+penguins_clean <- penguins |> filter(!is.na(species), !is.na(island))
+pg <- penguins |> drop_na(body_mass_g, flipper_length_mm)
+
+fmt_p <- function(p) if (p < 0.001) "< 0.001" else paste("=", sprintf("%.3f", p))
+
+# Counts
+species_counts <- penguins_clean |> count(species, sort = TRUE)
+top_species   <- species_counts$species[1]
+top_species_n <- species_counts$n[1]
+
+# Descriptive table
+desc_tbl <- pg |>
+  pivot_longer(c(body_mass_g, flipper_length_mm),
+               names_to = "Variable", values_to = "value") |>
+  mutate(Variable = recode(Variable,
+                           body_mass_g = "Body mass (g)",
+                           flipper_length_mm = "Flipper length (mm)")) |>
+  group_by(Variable, Species = species) |>
+  summarise(n = n(), Mean = mean(value), SD = sd(value),
+            Median = median(value), Min = min(value), Max = max(value),
+            .groups = "drop")
+
+# One-way ANOVA: body mass by species
+aov_fit <- aov(body_mass_g ~ species, data = pg)
+aov_tab <- summary(aov_fit)[[1]]
+F_val <- aov_tab$`F value`[1]
+p_aov <- aov_tab$`Pr(>F)`[1]
+df1   <- aov_tab$Df[1]
+df2   <- aov_tab$Df[2]
+eta2  <- aov_tab$`Sum Sq`[1] / sum(aov_tab$`Sum Sq`)
+kw    <- kruskal.test(body_mass_g ~ species, data = pg)
+
+ci_tbl <- pg |>
+  group_by(species) |>
+  summarise(m = mean(body_mass_g),
+            se = sd(body_mass_g) / sqrt(n()),
+            lwr = m - qt(0.975, n() - 1) * se,
+            upr = m + qt(0.975, n() - 1) * se)
+
+# Correlation and regression
+ct     <- cor.test(~ flipper_length_mm + body_mass_g, data = pg)
+r_val  <- unname(ct$estimate)
+p_cor  <- ct$p.value
+lm_fit <- lm(body_mass_g ~ flipper_length_mm, data = pg)
+slope  <- unname(coef(lm_fit)[2])
+r2     <- summary(lm_fit)$r.squared
+
+# Chi-square: species x island
+tab       <- table(penguins_clean$species, penguins_clean$island)
+chi       <- chisq.test(tab)
+chi_val   <- unname(chi$statistic)
+chi_df    <- unname(chi$parameter)
+p_chi     <- chi$p.value
+cramers_v <- sqrt(chi_val / (sum(tab) * (min(dim(tab)) - 1)))
+```
+
+## Row
+
+```{r}
+#| content: valuebox
+#| title: "Total Penguins Observed"
+list(icon = "binoculars", color = "primary", value = nrow(penguins_clean))
+```
+
+```{r}
+#| content: valuebox
+#| title: !expr paste0("Most Observed Species (", top_species, ")")
+list(icon = "bar-chart", color = "success", value = top_species_n)
+```
+
+```{r}
+#| content: valuebox
+#| title: !expr paste0("ANOVA F-statistic (p ", fmt_p(p_aov), ")")
+list(icon = "calculator", color = "info", value = round(F_val, 1))
+```
+
+```{r}
+#| content: valuebox
+#| title: !expr paste0("Pearson r, Flipper vs. Body Mass (p ", fmt_p(p_cor), ")")
+list(icon = "graph-up", color = "warning", value = round(r_val, 2))
+```
+
+## Row
+
+### Column {width=50%}
+
+```{r}
+#| title: "Descriptive Statistics by Species"
+kable(desc_tbl, digits = 1)
+```
+
+**Interpretation:** Gentoo penguins are the largest, averaging about `r round(mean(pg$body_mass_g[pg$species == "Gentoo"]))` g versus about `r round(mean(pg$body_mass_g[pg$species == "Adelie"]))` g for Adelie. Adelie is also the most observed species (`r top_species_n` penguins).
+
+### Column {width=50%}
+
+```{r}
+#| title: "ANOVA: Body Mass by Species (mean with 95% CI)"
+ggplot(pg, aes(x = species, y = body_mass_g, fill = species)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = 21) +
+  geom_pointrange(data = ci_tbl, aes(x = species, y = m, ymin = lwr, ymax = upr),
+                  color = "black", inherit.aes = FALSE) +
+  scale_fill_manual(values = sp_cols) +
+  labs(x = "Species", y = "Body Mass (g)", fill = "Species") +
+  theme_minimal(base_size = 13)
+```
+
+**Interpretation:** A one-way ANOVA shows body mass differs significantly by species, F(`r df1`, `r df2`) = `r round(F_val, 1)`, p `r fmt_p(p_aov)`. Species explains about `r round(100 * eta2)`% of the variation, and a Kruskal-Wallis test agrees (p `r fmt_p(kw$p.value)`).
+
+## Row
+
+### Column {width=50%}
+
+```{r}
+#| title: "Chi-square Test: Species Distribution Across Islands"
+ggplot(penguins_clean, aes(x = fct_infreq(island), fill = species)) +
+  geom_bar(position = "dodge") +
+  scale_fill_manual(values = sp_cols) +
+  labs(x = "Island", y = "Number of Penguins", fill = "Species") +
+  theme_minimal(base_size = 13)
+```
+
+**Interpretation:** Biscoe has the most penguins, Dream mixes Chinstrap and Adelie, and Torgersen has only Adelie. A chi-square test shows species and island are not independent, X-squared(`r chi_df`) = `r round(chi_val, 1)`, p `r fmt_p(p_chi)`, with a strong association (Cramer's V = `r round(cramers_v, 2)`).
+
+### Column {width=50%}
+
+```{r}
+#| title: "Correlation and Regression: Flipper Length vs. Body Mass"
+ggplot(pg, aes(x = flipper_length_mm, y = body_mass_g)) +
+  geom_point(aes(color = species), alpha = 0.7, size = 2) +
+  geom_smooth(method = "lm", formula = y ~ x, color = "black") +
+  scale_color_manual(values = sp_cols) +
+  labs(x = "Flipper Length (mm)", y = "Body Mass (g)", color = "Species") +
+  theme_minimal(base_size = 13)
+```
+
+**Interpretation:** Flipper length and body mass have a strong positive correlation, r = `r round(r_val, 2)` (p `r fmt_p(p_cor)`). The regression predicts about `r round(slope, 1)` g more body mass per extra millimetre of flipper, with R-squared = `r round(r2, 2)`.
